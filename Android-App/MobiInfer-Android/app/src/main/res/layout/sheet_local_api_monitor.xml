@@ -352,20 +352,16 @@
     </LinearLayout>
 
     <!-- Bottom Action Bar -->
-    <LinearLayout
+    <androidx.constraintlayout.widget.ConstraintLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:layout_marginTop="14dp">
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_monitor_copy_config"
             style="@style/Widget.MobiInfer.SettingsTonalButton"
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:layout_weight="1"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:letterSpacing="0"
@@ -380,7 +376,6 @@
             style="@style/Widget.MobiInfer.SettingsOutlinedButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:letterSpacing="0"
@@ -407,5 +402,17 @@
             android:text="@string/local_api_monitor_stop_server"
             android:textColor="?attr/colorError"
             android:textSize="12.5sp" />
-    </LinearLayout>
+
+        <androidx.constraintlayout.helper.widget.Flow
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            app:constraint_referenced_ids="btn_monitor_copy_config,btn_monitor_clear,btn_monitor_stop"
+            app:flow_horizontalBias="0"
+            app:flow_horizontalGap="6dp"
+            app:flow_horizontalStyle="packed"
+            app:flow_wrapMode="chain"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
+    </androidx.constraintlayout.widget.ConstraintLayout>
 </LinearLayout>

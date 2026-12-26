@@ -45,7 +45,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:ellipsize="middle"
+                    android:ellipsize="end"
                     android:fontFamily="monospace"
                     android:maxLines="2"
                     android:textColor="@color/settings_text_secondary"
@@ -69,12 +69,10 @@
                 android:minWidth="@dimen/mobi_touch_target" />
         </LinearLayout>
 
-        <LinearLayout
+        <androidx.constraintlayout.widget.ConstraintLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="start|center_vertical"
-            android:orientation="horizontal">
+            android:layout_marginTop="6dp">
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_mcp_discover"
@@ -94,7 +92,6 @@
                 style="@style/Widget.MobiInfer.SettingsTextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minHeight="@dimen/mobi_touch_target"
@@ -108,7 +105,6 @@
                 style="@style/Widget.MobiInfer.SettingsTextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="2dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minHeight="@dimen/mobi_touch_target"
@@ -117,7 +113,19 @@
                 android:text="@string/agent_tools_mcp_remove"
                 android:textColor="?attr/colorError"
                 android:textSize="11.5sp" />
-        </LinearLayout>
+
+            <androidx.constraintlayout.helper.widget.Flow
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                app:constraint_referenced_ids="btn_mcp_discover,btn_mcp_edit,btn_mcp_remove"
+                app:flow_horizontalBias="0"
+                app:flow_horizontalGap="6dp"
+                app:flow_horizontalStyle="packed"
+                app:flow_wrapMode="chain"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toTopOf="parent" />
+        </androidx.constraintlayout.widget.ConstraintLayout>
 
         <TextView
             android:id="@+id/tv_mcp_discovery_status"
