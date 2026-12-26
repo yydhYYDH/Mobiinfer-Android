@@ -160,8 +160,8 @@ mtmd_context_params mtmd_context_params_default() {
 }
 
 struct mtmd_context {
-    struct clip_ctx * ctx_v; // vision
-    struct clip_ctx * ctx_a; // audio
+    struct clip_ctx * ctx_v = nullptr; // vision
+    struct clip_ctx * ctx_a = nullptr; // audio
     std::vector<float> image_embd_v; // image embedding vector
 
     bool print_timings;
@@ -316,10 +316,14 @@ struct mtmd_context {
         ctx_v = res.ctx_v;
         ctx_a = res.ctx_a;
 
+        // A failed reload changes residency, not the model's known capabilities.
+        if (!mtmd_encoder_is_loaded(ctx_v, ctx_a)) {
+            return false;
+        }
         ms_has_vision = ctx_v != nullptr;
         ms_has_audio  = ctx_a != nullptr;
 
-        return mtmd_encoder_is_loaded(ctx_v, ctx_a);
+        return true;
     }
 
     void init_vision() {

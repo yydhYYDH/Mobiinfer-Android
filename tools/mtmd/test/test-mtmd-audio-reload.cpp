@@ -1,15 +1,72 @@
+#include "ggml-cpp.h"
+#include "mtmd.h"
 #include "mtmd-state.h"
 
-#include <cassert>
-#include <cstdint>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+
+#define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "failed: %s\n", #expr); return 1; } } while (0)
+
+// Small audio-only projector for loader lifecycle tests. No encoder graph is run.
+static bool write_projector(const char * path) {
+    gguf_context_ptr file(gguf_init_empty());
+    gguf_set_val_bool(file.get(), "clip.has_audio_encoder", true);
+    gguf_set_val_str(file.get(), "clip.projector_type", "qwen2a");
+    gguf_set_val_u32(file.get(), "clip.audio.embedding_length", 8);
+    gguf_set_val_u32(file.get(), "clip.audio.attention.head_count", 1);
+    gguf_set_val_u32(file.get(), "clip.audio.feed_forward_length", 16);
+    gguf_set_val_u32(file.get(), "clip.audio.block_count", 0);
+    gguf_set_val_u32(file.get(), "clip.audio.projection_dim", 8);
+    gguf_set_val_f32(file.get(), "clip.audio.attention.layer_norm_epsilon", 1e-5f);
+    gguf_set_val_u32(file.get(), "clip.audio.num_mel_bins", 80);
+
+    ggml_context_ptr ctx(ggml_init({ 65536, nullptr, false }));
+    auto add = [&](const char * name, ggml_tensor * tensor) {
+        ggml_set_name(tensor, name);
+        ggml_set_zero(tensor);
+        gguf_add_tensor(file.get(), tensor);
+    };
+    add("a.conv1d.1.weight", ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 3, 80, 8));
+    add("a.conv1d.1.bias",   ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 8));
+    add("a.conv1d.2.weight", ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 3, 8, 8));
+    add("a.conv1d.2.bias",   ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 8));
+    add("mm.a.fc.weight",    ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 8, 8));
+    add("mm.a.fc.bias",      ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 8));
+    return gguf_write_to_file(file.get(), path, false);
+}
 
 int main() {
-    const auto * audio_context = reinterpret_cast<const clip_ctx *>(static_cast<uintptr_t>(1));
-    const auto * vision_context = reinterpret_cast<const clip_ctx *>(static_cast<uintptr_t>(2));
+    const auto * audio = reinterpret_cast<const clip_ctx *>(static_cast<uintptr_t>(1));
+    const auto * vision = reinterpret_cast<const clip_ctx *>(static_cast<uintptr_t>(2));
+    CHECK(!mtmd_encoder_is_loaded(nullptr, nullptr));
+    CHECK(mtmd_encoder_is_loaded(nullptr, audio));
+    CHECK(mtmd_encoder_is_loaded(vision, nullptr));
+    CHECK(mtmd_encoder_is_loaded(vision, audio));
 
-    assert(!mtmd_encoder_is_loaded(nullptr, nullptr));
-    assert(mtmd_encoder_is_loaded(nullptr, audio_context));
-    assert(mtmd_encoder_is_loaded(vision_context, nullptr));
-    assert(mtmd_encoder_is_loaded(vision_context, audio_context));
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto path = (std::filesystem::temp_directory_path() /
+                       ("mtmd-audio-" + std::to_string(nonce) + ".gguf")).string();
+    auto params = mtmd_context_params_default();
+    params.warmup = false;
+    params.use_gpu = false;
+    CHECK(!mtmd_init_from_file(path.c_str(), nullptr, params));
+    CHECK(write_projector(path.c_str()));
+    mtmd::context_ptr ctx(mtmd_init_from_file(path.c_str(), nullptr, params));
+    CHECK(std::remove(path.c_str()) == 0);
+    CHECK(ctx && mtmd_support_audio(ctx.get()) && !mtmd_support_vision(ctx.get()));
+    CHECK(mtmd_vision_loaded(ctx.get()));
+    // Already resident: reloading must not reopen the now absent file.
+    CHECK(mtmd_vision_reload(ctx.get()));
+    CHECK(mtmd_get_audio_sample_rate(ctx.get()) == 16000);
+    CHECK(mtmd_vision_unload(ctx.get()));
+    CHECK(!mtmd_vision_loaded(ctx.get()) && mtmd_support_audio(ctx.get()));
+    CHECK(!mtmd_vision_reload(ctx.get()));
+    CHECK(mtmd_support_audio(ctx.get()) && !mtmd_support_vision(ctx.get()));
+    CHECK(!mtmd_vision_loaded(ctx.get()));
+    CHECK(write_projector(path.c_str()));
+    CHECK(mtmd_vision_reload(ctx.get()));
+    CHECK(std::remove(path.c_str()) == 0);
+    CHECK(mtmd_vision_loaded(ctx.get()) && mtmd_get_audio_sample_rate(ctx.get()) == 16000);
     return 0;
 }

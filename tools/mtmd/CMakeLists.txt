@@ -119,7 +119,7 @@ target_compile_features(${TARGET} PRIVATE cxx_std_17)
 
 if (LLAMA_BUILD_TESTS)
     add_executable(test-mtmd-audio-reload test/test-mtmd-audio-reload.cpp)
-    target_include_directories(test-mtmd-audio-reload PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test-mtmd-audio-reload PRIVATE mtmd)
     target_compile_features(test-mtmd-audio-reload PRIVATE cxx_std_17)
     add_test(NAME mtmd-audio-reload-state COMMAND test-mtmd-audio-reload)
     set_tests_properties(mtmd-audio-reload-state PROPERTIES LABELS "main;mtmd" TIMEOUT 30)
