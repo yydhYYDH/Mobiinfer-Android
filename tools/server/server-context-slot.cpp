@@ -68,7 +68,6 @@ bool server_slot::prompt_load(server_prompt_cache & prompt_cache, const server_t
         }
         spec_ckpt.clear();
         prompt_cacheable                  = true;
-        kv_snapshot_saved_tokens          = 0;
         kv_snapshot_prefix_pending        = false;
         diag_loaded_from_ram_prompt_cache = true;
     }
@@ -95,7 +94,6 @@ void server_slot::prompt_clear(bool allow_processing) {
     prompt.checkpoints.clear();
     spec_ckpt.clear();
     prompt_cacheable                  = false;
-    kv_snapshot_saved_tokens          = 0;
     kv_snapshot_prefix_pending        = false;
     diag_loaded_from_ram_prompt_cache = false;
 }

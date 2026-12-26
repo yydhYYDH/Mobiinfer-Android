@@ -871,8 +871,10 @@ void server_context_impl::update_slots() {
                             const auto dft_spec = require_dft ? build_kv_snapshot_draft_spec() : llama_kv_snapshot_context_spec{};
                             const std::string pkey = llama_kv_snapshot_store::compute_key(
                                 spec, raw_in.data(), (size_t) slot.task->params.n_before_user);
-                            slot.kv_snapshot_prefix_pending = !snap_store->has_snapshot(
-                                pkey, spec, require_dft ? &dft_spec : nullptr, require_dft);
+                            slot.kv_snapshot_prefix_pending =
+                                !snap_store->has_snapshot(pkey, spec, require_dft ? &dft_spec : nullptr, require_dft) &&
+                                !has_recent_kv_snapshot_prefix(*snap_store, spec, require_dft ? &dft_spec : nullptr,
+                                                              raw_in, (size_t) slot.task->params.n_before_user, snap_min_tokens);
                         }
                     }
 

@@ -256,7 +256,6 @@ void server_context_impl::process_single_task(server_task && task) {
                     slot->prompt.checkpoints.clear();
                     slot->spec_ckpt.clear();
                     slot->prompt_cacheable           = false;
-                    slot->kv_snapshot_saved_tokens   = 0;
                     slot->kv_snapshot_prefix_pending = false;
                     send_error(task, "Unable to restore slot, no available space in KV cache or invalid slot save file", ERROR_TYPE_INVALID_REQUEST);
                     break;
@@ -283,7 +282,6 @@ void server_context_impl::process_single_task(server_task && task) {
                 slot->prompt.checkpoints.clear();
                 slot->spec_ckpt.clear();
                 slot->prompt_cacheable           = true;
-                slot->kv_snapshot_saved_tokens   = 0;
                 slot->kv_snapshot_prefix_pending = false;
                 slot->prompt.tokens.insert(tokens);
 

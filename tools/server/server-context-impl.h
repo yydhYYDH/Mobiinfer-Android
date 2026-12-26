@@ -62,7 +62,6 @@ struct server_slot {
 
     llama_tokens spec_draft;
     llama_tokens spec_prompt;
-    size_t kv_snapshot_saved_tokens = 0;
     bool   kv_snapshot_prefix_pending = false;
     bool   skip_ram_checkpoints = false;
 
@@ -445,6 +444,12 @@ private:
             size_t                raw_lcp) const;
     bool try_restore_kv_snapshot(server_slot & slot, const server_tokens & input_tokens);
     void try_create_post_prefill_checkpoint(server_slot & slot);
+    bool has_recent_kv_snapshot_prefix(
+            const llama_kv_snapshot_store & store,
+            const llama_kv_snapshot_context_spec & spec,
+            const llama_kv_snapshot_context_spec * required_draft,
+            const llama_tokens & prompt, size_t n_tokens, uint32_t min_tokens) const;
+
     void try_save_kv_snapshot_prefix(server_slot & slot, int32_t n_prefix);
     void try_save_kv_snapshot_after_prefill(server_slot & slot);
     bool create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max);
