@@ -1287,6 +1287,7 @@ set(MOBI_L0_CTESTS
     test-qwen4-ple-hoist-sync
     test-qwen4-qsa-blk-cache
     test-residual-proj
+    test-sampling
     test-sampling-248k-fast
     test-greedy-argmax-gating
     test-sched-graph-cache

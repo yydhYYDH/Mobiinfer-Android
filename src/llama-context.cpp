@@ -1969,19 +1969,34 @@ int llama_context::decode_prepare_input(const llama_batch & batch_inp, const dec
 
     const uint32_t n_seq_max = cparams.kv_unified ? LLAMA_MAX_SEQ : cparams.n_seq_max;
 
-    // TODO: avoid this workaround in the future
+    if (decode_apply_tree_verify(armed, batch_inp) != 0) {
+        return -1;
+    }
+
+    if (!balloc->init(batch_inp, vocab, memory.get(), n_embd, n_seq_max, output_all)) {
+        LLAMA_LOG_ERROR("decode: failed to initialize batch\n");
+        return -1;
+    }
+
+    // PLE hashes previous tokens, which are ambiguous for an input shared across sequences.
+    if (hparams.ple_n_heads > 0 && balloc->has_coupled_sequences()) {
+        LLAMA_LOG_ERROR("decode: PLE does not support tokens shared by multiple sequences\n");
+        return -1;
+    }
+
+    // Only inspect sequence rows after the allocator validates them and fills implicit ids.
     if (has_samplers && batch_inp.logits) {
+        const auto & batch = balloc->get_batch();
         std::vector<int32_t> seq_output_count(n_seq_max, 0);
 
-        for (int32_t i = 0; i < batch_inp.n_tokens; ++i) {
+        for (int32_t i = 0; i < batch.n_tokens; ++i) {
+            // Embeddings expand the allocator's output mask, not the caller's sampling requests.
             if (batch_inp.logits[i] == 0) {
                 continue;
             }
 
-            const int ns = batch_inp.n_seq_id ? batch_inp.n_seq_id[i] : 1;
-
-            for (int32_t s = 0; s < ns; ++s) {
-                const llama_seq_id seq_id = batch_inp.seq_id ? batch_inp.seq_id[i][s] : 0;
+            for (int32_t s = 0; s < batch.n_seq_id[i]; ++s) {
+                const llama_seq_id seq_id = batch.seq_id[i][s];
 
                 seq_output_count[seq_id]++;
                 if (seq_output_count[seq_id] > 1) {
@@ -1991,15 +2006,6 @@ int llama_context::decode_prepare_input(const llama_batch & batch_inp, const dec
                 }
             }
         }
-    }
-
-    if (decode_apply_tree_verify(armed, batch_inp) != 0) {
-        return -1;
-    }
-
-    if (!balloc->init(batch_inp, vocab, memory.get(), n_embd, n_seq_max, output_all)) {
-        LLAMA_LOG_ERROR("decode: failed to initialize batch\n");
-        return -1;
     }
 
     const uint32_t n_tokens_all  = balloc->get_n_tokens();
