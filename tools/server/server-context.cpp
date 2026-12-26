@@ -85,7 +85,6 @@ struct server_slot {
 
     llama_tokens spec_draft;
     llama_tokens spec_prompt;
-    size_t kv_snapshot_saved_tokens = 0;
     bool   kv_snapshot_prefix_pending = false;
     bool   skip_ram_checkpoints = false;
 
@@ -212,7 +211,6 @@ struct server_slot {
             }
             spec_ckpt.clear();
             prompt_cacheable                  = true;
-            kv_snapshot_saved_tokens          = 0;
             kv_snapshot_prefix_pending        = false;
             diag_loaded_from_ram_prompt_cache = true;
         }
@@ -239,7 +237,6 @@ struct server_slot {
         prompt.checkpoints.clear();
         spec_ckpt.clear();
         prompt_cacheable                  = false;
-        kv_snapshot_saved_tokens          = 0;
         kv_snapshot_prefix_pending        = false;
         diag_loaded_from_ram_prompt_cache = false;
     }
@@ -1382,7 +1379,6 @@ private:
                 slot.prompt.checkpoints.clear();
                 slot.spec_ckpt.clear();
                 slot.prompt.tokens.insert(loaded_tokens);
-                slot.kv_snapshot_saved_tokens     = loaded_tokens.size();
                 const double load_ms              = (ggml_time_us() - t0) / 1000.0;
                 slot.diag_disk_snapshot_restored  = true;
                 slot.diag_snapshot_restore_ms     = load_ms;
@@ -1430,7 +1426,6 @@ private:
             slot.prompt.tokens.clear();
             slot.prompt.checkpoints.clear();
             slot.spec_ckpt.clear();
-            slot.kv_snapshot_saved_tokens = 0;
             return false;
         }
 
@@ -1500,6 +1495,29 @@ private:
         }
     }
 
+    // The last user boundary advances on every chat turn. Both that boundary
+    // and the full prompt must observe the same resave interval. Check the
+    // actual store: a slot can change conversations, inherit a parent's prompt,
+    // or outlive a cleared/evicted entry. Only hash lengths inside the interval.
+    bool has_recent_kv_snapshot_prefix(
+            const llama_kv_snapshot_store & store,
+            const llama_kv_snapshot_context_spec & spec,
+            const llama_kv_snapshot_context_spec * required_draft,
+            const llama_tokens & prompt, size_t n_tokens, uint32_t min_tokens) const {
+        const auto spec_hash = llama_kv_snapshot_store::compute_spec_hash(spec);
+        for (const auto & e : store.list_entries()) {
+            if (e.spec_hash != spec_hash || e.n_tokens < min_tokens || e.n_tokens >= n_tokens ||
+                n_tokens - e.n_tokens >= k_kv_snapshot_min_new_tokens_resave) {
+                continue;
+            }
+            if (llama_kv_snapshot_store::compute_key(spec, prompt.data(), e.n_tokens) == e.key &&
+                store.has_snapshot(e.key, spec, required_draft, required_draft != nullptr)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void try_save_kv_snapshot_prefix(server_slot & slot, int32_t n_prefix) {
         slot.kv_snapshot_prefix_pending = false;
         uint32_t min_tokens = k_llama_kv_snapshot_default_min_tokens;
@@ -1525,8 +1543,9 @@ private:
         }
         const auto dft_spec = save_dft ? build_kv_snapshot_draft_spec() : llama_kv_snapshot_context_spec{};
         const std::string key = llama_kv_snapshot_store::compute_key(spec, raw_prompt.data(), (size_t) n_prefix);
-        if (snap_store->has_snapshot(key, spec, save_dft ? &dft_spec : nullptr, require_dft)) {
-            slot.kv_snapshot_saved_tokens = std::max(slot.kv_snapshot_saved_tokens, (size_t) n_prefix);
+        if (snap_store->has_snapshot(key, spec, save_dft ? &dft_spec : nullptr, require_dft) ||
+            has_recent_kv_snapshot_prefix(*snap_store, spec, require_dft ? &dft_spec : nullptr,
+                                          raw_prompt, (size_t) n_prefix, min_tokens)) {
             return;
         }
 
@@ -1541,7 +1560,6 @@ private:
             &saved_dft_bytes);
         const int64_t save_us = ggml_time_us() - t0;
         if (ok) {
-            slot.kv_snapshot_saved_tokens  = std::max(slot.kv_snapshot_saved_tokens, (size_t) n_prefix);
             slot.diag_kv_snap_save_status  = "saved_prefix";
             slot.diag_kv_snap_saved_tokens = n_prefix;
             slot.diag_snapshot_save_ms    += save_us / 1000.0;
@@ -1596,18 +1614,6 @@ private:
             set_skip("skip_below_min_tokens");
             return;
         }
-        // Reset tracked watermark if the active prefix diverged/shrank before the last saved snapshot.
-        if (slot.kv_snapshot_saved_tokens > (size_t) std::max<int32_t>(0, slot.n_prompt_tokens_cache)) {
-            slot.kv_snapshot_saved_tokens = 0;
-        }
-        // Save immediately the first time a conversation crosses min_tokens (even if built
-        // across multiple smaller turns), then refresh whenever cumulative new tokens reach the threshold.
-        if (slot.kv_snapshot_saved_tokens > 0 &&
-            raw_prompt.size() < slot.kv_snapshot_saved_tokens + k_kv_snapshot_min_new_tokens_resave) {
-            set_skip("skip_resave_delta");
-            return;
-        }
-
         const auto spec = build_kv_snapshot_spec();
         const bool require_dft = draft_requires_kv_snapshot(raw_prompt.size());
         const bool save_dft    = draft_state_ready_for_snapshot(slot, raw_prompt.size());
@@ -1618,8 +1624,12 @@ private:
         const auto dft_spec = save_dft ? build_kv_snapshot_draft_spec() : llama_kv_snapshot_context_spec{};
         const std::string key = llama_kv_snapshot_store::compute_key(spec, raw_prompt.data(), raw_prompt.size());
         if (snap_store->has_snapshot(key, spec, save_dft ? &dft_spec : nullptr, require_dft)) {
-            slot.kv_snapshot_saved_tokens = raw_prompt.size();
             set_skip("already_present");
+            return;
+        }
+        if (has_recent_kv_snapshot_prefix(*snap_store, spec, require_dft ? &dft_spec : nullptr,
+                                          raw_prompt, raw_prompt.size(), min_tokens)) {
+            set_skip("skip_resave_delta");
             return;
         }
 
@@ -1637,7 +1647,6 @@ private:
             slot.t_start_generation += save_us;
         }
         if (ok) {
-            slot.kv_snapshot_saved_tokens  = raw_prompt.size();
             slot.diag_kv_snap_save_status  = "saved";
             slot.diag_kv_snap_saved_tokens = (int32_t) raw_prompt.size();
             slot.diag_snapshot_save_ms    += save_us / 1000.0;
@@ -3850,7 +3859,6 @@ private:
                         slot->prompt.checkpoints.clear();
                         slot->spec_ckpt.clear();
                         slot->prompt_cacheable           = false;
-                        slot->kv_snapshot_saved_tokens   = 0;
                         slot->kv_snapshot_prefix_pending = false;
                         send_error(task, "Unable to restore slot, no available space in KV cache or invalid slot save file", ERROR_TYPE_INVALID_REQUEST);
                         break;
@@ -3877,7 +3885,6 @@ private:
                     slot->prompt.checkpoints.clear();
                     slot->spec_ckpt.clear();
                     slot->prompt_cacheable           = true;
-                    slot->kv_snapshot_saved_tokens   = 0;
                     slot->kv_snapshot_prefix_pending = false;
                     slot->prompt.tokens.insert(tokens);
 
@@ -5377,8 +5384,10 @@ private:
                                 const auto dft_spec = require_dft ? build_kv_snapshot_draft_spec() : llama_kv_snapshot_context_spec{};
                                 const std::string pkey = llama_kv_snapshot_store::compute_key(
                                     spec, raw_in.data(), (size_t) slot.task->params.n_before_user);
-                                slot.kv_snapshot_prefix_pending = !snap_store->has_snapshot(
-                                    pkey, spec, require_dft ? &dft_spec : nullptr, require_dft);
+                                slot.kv_snapshot_prefix_pending =
+                                    !snap_store->has_snapshot(pkey, spec, require_dft ? &dft_spec : nullptr, require_dft) &&
+                                    !has_recent_kv_snapshot_prefix(*snap_store, spec, require_dft ? &dft_spec : nullptr,
+                                                                  raw_in, (size_t) slot.task->params.n_before_user, snap_min_tokens);
                             }
                         }
 
