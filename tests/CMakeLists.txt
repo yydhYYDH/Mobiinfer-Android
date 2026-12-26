@@ -708,7 +708,8 @@ add_executable(test-moe-dsp-slot-fastpath
     test-moe-dsp-slot-fastpath.cpp
     ../src/llama-moe-chunk-pager.cpp
     ../src/llama-moe-env.cpp
-    ../ggml/src/ggml-hexagon/htp-repack.cpp)
+    ../ggml/src/ggml-hexagon/htp-repack.cpp
+    ../ggml/src/ggml-hexagon/htp-repack-kquant-iq.cpp)
 target_include_directories(test-moe-dsp-slot-fastpath PRIVATE
     ${PROJECT_SOURCE_DIR}/src
     ${PROJECT_SOURCE_DIR}/include
@@ -1159,6 +1160,7 @@ set_tests_properties(test-gdn-ring-fp16snap PROPERTIES TIMEOUT 60)
 add_executable(test-htp-repack-partial
     test-htp-repack-partial.cpp
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-repack.cpp
+    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-repack-kquant-iq.cpp
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-kparams.cpp
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-kparams-mm.cpp
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-kparams-attn.cpp
