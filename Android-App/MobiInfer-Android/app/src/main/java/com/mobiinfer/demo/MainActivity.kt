@@ -123,11 +123,11 @@ class MainActivity : AppCompatActivity() {
     private var messageIdCounter = 1L
     private val messages = mutableListOf<ChatMessage>()
 
-    // A blank draft has no messages file. An in-flight history load, however,
-    // temporarily has an empty UI and must keep its original ID.
+    // A blank draft has no messages file. Loading and a lazy model switch can
+    // both hide the current conversation's history without starting a draft.
     private fun restorableConversationId(): String? = currentConversationId?.takeIf {
         ConversationStore.isValidConversationId(it) &&
-            (isLoadingConversation || ConversationStore.hasPersistableContent(messages))
+            (isLoadingConversation || conversationDrawerController.hasPersistableHistory())
     }
 
     private val localeSync = LocaleSyncDelegate { activity ->
@@ -472,7 +472,7 @@ class MainActivity : AppCompatActivity() {
             },
         )
     }
-    private val modelSessionCoordinator: ChatModelSessionCoordinator by modelSessionCoordinatorDelegate
+    internal val modelSessionCoordinator: ChatModelSessionCoordinator by modelSessionCoordinatorDelegate
 
     private fun isGenerationActive(): Boolean =
         promptExecutionCoordinatorDelegate.isInitialized() && promptExecutionCoordinator.isGenerating
@@ -896,6 +896,7 @@ class MainActivity : AppCompatActivity() {
         if (!isLoadingConversation) {
             persistCurrentConversation()
         }
+        conversationDrawerController.forgetHiddenHistory()
         currentConversationId = id
         imagesCompletedDuringLoad.clear()
         if (chatMediaCoordinatorDelegate.isInitialized()) {
@@ -1138,6 +1139,7 @@ class MainActivity : AppCompatActivity() {
                 cancelImageJob()
                 conversationLoadJob?.cancel()
                 persistCurrentConversation()
+                conversationDrawerController.forgetHiddenHistory()
                 currentConversationId = null
                 isLoadingConversation = true
                 clearAttachedDocument()
@@ -1303,7 +1305,10 @@ class MainActivity : AppCompatActivity() {
         ChatDialogs.showClearChatDialog(this, onConfirmed = ::clearChat)
     }
 
-    private fun clearChatUI() {
+    private fun clearChatUI(retainHistory: Boolean) {
+        // A lazy switch keeps the conversation and its earlier message IDs.
+        if (retainHistory) conversationDrawerController.retainHistoryForModelSwitch()
+        else conversationDrawerController.forgetHiddenHistory()
         detachInlineSend()
         cancelBottomSettleAnchor()
         messages.clear()
@@ -1314,7 +1319,6 @@ class MainActivity : AppCompatActivity() {
                 isImageMode = selectedModel.isImage && isImageMode()
             )
         )
-        messageIdCounter = 1L
         if (chatMediaCoordinatorDelegate.isInitialized()) {
             chatMediaCoordinator.clearPrefillState()
         }
@@ -1331,7 +1335,7 @@ class MainActivity : AppCompatActivity() {
                 engine.clearContext()
                 withContext(Dispatchers.Main) {
                     if (token != conversationLoadToken) return@withContext
-                    clearChatUI()
+                    clearChatUI(retainHistory = false)
                     persistCurrentConversation()
                     Toast.makeText(this@MainActivity, R.string.clear_chat_toast, Toast.LENGTH_SHORT).show()
                 }
@@ -2024,7 +2028,7 @@ class MainActivity : AppCompatActivity() {
                 )
             ) {
                 MainActivityLifecycleGuard.PostModelSwitchAction.CLEAR_CHAT_FOR_NEW_MODEL -> {
-                    clearChatUI()
+                    clearChatUI(retainHistory = true)
                     updateUIForModelType()
                     pendingRestore = currentConversationId != null
                 }
