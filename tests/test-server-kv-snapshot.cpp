@@ -1447,7 +1447,9 @@ int main() {
                     rd.post_task(std::move(st));
                     auto res = rd.next([]() { return false; });
                     REQUIRE(res != nullptr, "Scenario 10B: no SLOT_SAVE result");
-                    CHECK_MSG(res->is_error(), "Scenario 10B: failed SLOT_SAVE must return an error");
+                    auto * err = dynamic_cast<server_task_result_error *>(res.get());
+                    CHECK_MSG(err && err->err_type == ERROR_TYPE_SERVER,
+                              "Scenario 10B: failed SLOT_SAVE must return a server error");
                 }
 
                 // Explicit SLOT_SAVE: must NOT write a bogus `.dft` sidecar for stateless DSpine!
