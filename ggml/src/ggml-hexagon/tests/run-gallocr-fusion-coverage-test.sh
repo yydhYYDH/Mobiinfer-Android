@@ -33,6 +33,9 @@ trap 'rm -rf "$TMP"' EXIT
     "$HERE/test-gallocr-fusion-coverage.cpp" \
     "$HEX_DIR/htp-fusion.cpp" \
     "$HEX_DIR/htp-kparams.cpp" \
+    "$HEX_DIR/htp-kparams-mm.cpp" \
+    "$HEX_DIR/htp-kparams-attn.cpp" \
+    "$HEX_DIR/htp-kparams-conv.cpp" \
     "$HEX_DIR/htp-opnode.cpp" \
     "$TMP/ggml.o" "$TMP/ggml-quants.o" "$TMP/ggml-alloc.o" \
     -lm -lpthread \
