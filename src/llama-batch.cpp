@@ -106,7 +106,7 @@ bool llama_batch_allocr::init(
     }
 
     for (int32_t i = 0; i < batch.n_tokens; ++i) {
-        if (batch.n_seq_id[i] <= 0) {
+        if (batch.n_seq_id[i] <= 0 || (uint32_t) batch.n_seq_id[i] > n_seq_max) {
             LLAMA_LOG_ERROR("%s: invalid n_seq_id[%d] = %d\n", __func__, i, batch.n_seq_id[i]);
             return false;
         }

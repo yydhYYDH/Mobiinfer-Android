@@ -343,7 +343,6 @@ UPSTREAM_NON_L0_CTESTS = frozenset({
     "test-reasoning-budget",
     "test-regex-partial",
     "test-rope",
-    "test-sampling",
     "test-tokenizer-0-bert-bge",
     "test-tokenizer-0-command-r",
     "test-tokenizer-0-deepseek-coder",

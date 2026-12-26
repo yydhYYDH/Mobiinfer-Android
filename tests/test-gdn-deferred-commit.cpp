@@ -268,12 +268,13 @@ int argmax_tok(const std::vector<float> & v) {
     return (int) (std::max_element(v.begin(), v.end()) - v.begin());
 }
 
-llama_context_ptr make_ctx(llama_model * model, bool paged_kv = false) {
+llama_context_ptr make_ctx(llama_model * model, bool paged_kv = false, uint32_t n_seq_max = 1) {
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx      = 512;
     cparams.n_batch    = 64;
     cparams.n_ubatch   = 32;
-    cparams.n_seq_max  = 1;
+    cparams.n_seq_max  = n_seq_max;
+    cparams.kv_unified = n_seq_max > 1;
     cparams.n_threads  = 2;
     cparams.n_threads_batch = 2;
     cparams.kv_paged   = paged_kv;
@@ -311,6 +312,15 @@ void test_runtime_boundaries() {
     CHECK(llama_encode(ctx.get(), null_seq_row) == -1,
           "encode rejects a null sequence row");
 
+    llama_seq_id repeated_ids[] = { 0, 0 };
+    llama_seq_id * rows[] = { repeated_ids };
+    for (int32_t count : { -1, 0, 2 }) {
+        llama_batch invalid_count = { 1, &token, nullptr, nullptr, &count, rows, nullptr };
+        CHECK(llama_decode(ctx.get(), invalid_count) == -1, "reject count outside [1, n_seq_max]");
+        invalid_count.seq_id = nullptr;
+        CHECK(llama_decode(ctx.get(), invalid_count) == -1, "implicit sequence requires a count of one");
+    }
+
     llama_memory_clear(ctx->get_memory(), true);
     const std::vector<llama_token> prompt = { 1, 7, 13 };
     REQUIRE(!decode_and_get_logits(ctx.get(), prompt, 0).empty(), "runtime boundary prompt decoded");
@@ -340,6 +350,57 @@ void test_runtime_boundaries() {
 
     check_rejected_count(recurrent->size + 1, "state with one cell beyond the cache is rejected");
     check_rejected_count(UINT32_MAX, "state with an oversized cell count is rejected");
+
+    auto multi = make_ctx(model.get(), /*paged_kv=*/ false, /*n_seq_max=*/ 2);
+    int32_t shared_count = 2;
+    llama_seq_id pair[] = { 0, 1 };
+    llama_seq_id * pair_rows[] = { pair };
+    llama_batch shared = { 1, &token, nullptr, nullptr, &shared_count, pair_rows, nullptr };
+    CHECK(llama_decode(multi.get(), shared) == -1, "PLE rejects a token shared by two sequences");
+    CHECK(llama_memory_seq_pos_max(multi->get_memory(), 0) == -1 &&
+          llama_memory_seq_pos_max(multi->get_memory(), 1) == -1, "rejected batch leaves both sequences empty");
+    REQUIRE(!decode_and_get_logits(multi.get(), prompt, 0).empty(), "multi-sequence prompt decoded");
+    auto * multi_hybrid = dynamic_cast<llama_memory_hybrid_idx *>(multi->get_memory());
+    REQUIRE(multi_hybrid && multi_hybrid->get_mem_recr()->size >= 2, "two recurrent slots available");
+
+    // Each sequence still has one recurrent tail, even in a context with spare slots.
+    std::vector<uint8_t> invalid = state;
+    const uint32_t two = 2;
+    std::memcpy(invalid.data() + cell_count_offset, &two, sizeof(two));
+    CHECK(llama_state_seq_set_data_ext(multi.get(), invalid.data(), invalid.size(), 0, flags) == 0,
+          "reject multiple recurrent tails for one sequence");
+    CHECK(llama_memory_seq_pos_max(multi->get_memory(), 0) == original_pos, "spare slots do not change failure semantics");
+
+    CHECK(llama_state_seq_set_data_ext(ctx.get(), state.data(), cell_count_offset, 0, flags) == 0,
+          "missing cell count rejected");
+    CHECK(llama_memory_seq_pos_max(ctx->get_memory(), 0) == original_pos, "missing cell count leaves original sequence intact");
+
+    std::vector<uint8_t> after(state_size);
+    CHECK(llama_state_seq_get_data_ext(ctx.get(), after.data(), after.size(), 0, flags) == state_size && after == state,
+          "rejected preflight leaves recurrent state byte-identical");
+    CHECK(llama_state_seq_set_data_ext(ctx.get(), state.data(), state.size(), 0, flags) == state_size,
+          "valid state still restores after rejected preflight");
+
+    // Once restoration has started, a late failure must still invalidate the partially updated caches.
+    CHECK(llama_state_seq_set_data_ext(multi.get(), state.data(), state.size() - 1, 0, flags) == 0,
+          "truncated tensor rejected");
+    CHECK(multi_hybrid->get_mem_recr()->seq_pos_max(0) == -1 && multi_hybrid->get_mem_attn()->seq_pos_max(0) == -1,
+          "late failure drops both recurrent and attention state");
+
+    llama_sampler_ptr chain(llama_sampler_chain_init(llama_sampler_chain_default_params()));
+    llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
+    REQUIRE(llama_set_sampler(ctx.get(), 0, chain.get()), "enable backend sampling");
+    int8_t output = 1;
+    null_seq_row.logits = &output;
+    CHECK(llama_decode(ctx.get(), null_seq_row) == -1, "backend sampling rejects a null sequence row");
+    missing_n_seq_id.logits = &output;
+    seq_id = -1;
+    CHECK(llama_decode(ctx.get(), missing_n_seq_id) == -1, "backend sampling rejects invalid sequence ids");
+    seq_id = 1;
+    CHECK(llama_decode(ctx.get(), missing_n_seq_id) == -1, "backend sampling rejects the first out-of-range id");
+    seq_id = 0;
+    CHECK(llama_decode(ctx.get(), missing_n_seq_id) == 0, "valid sampling input with implicit count");
+    REQUIRE(llama_set_sampler(ctx.get(), 0, nullptr), "disable backend sampling");
 }
 
 void test_deferred_commit_exact_parity() {

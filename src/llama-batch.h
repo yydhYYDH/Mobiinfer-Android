@@ -88,6 +88,7 @@ public:
             bool output_all);
 
     const llama_batch & get_batch() const;
+    bool has_coupled_sequences() const { return has_cpl; }
 
     uint32_t get_n_tokens()  const;
     uint32_t get_n_outputs() const;

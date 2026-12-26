@@ -213,7 +213,7 @@ static void test_mirostat_clone_state() {
         return std::make_pair(cur_p.data[cur_p.selected].id, probabilities);
     };
 
-    llama_sampler * source = llama_sampler_init_mirostat(n_vocab, 12345, 5.0f, 0.1f, n_vocab);
+    llama_sampler * source = llama_sampler_init_mirostat(n_vocab, 12345, 2.5f, 0.5f, n_vocab);
     GGML_ASSERT(source != nullptr);
     apply(source, 0);
 
@@ -231,6 +231,21 @@ static void test_mirostat_clone_state() {
         }
     }
 
+    llama_sampler_reset(clone);
+    llama_sampler * fresh = llama_sampler_init_mirostat(n_vocab, 12345, 2.5f, 0.5f, n_vocab);
+    for (int step = 0; step < 4; ++step) {
+        GGML_ASSERT(apply(clone, step) == apply(fresh, step));
+    }
+    llama_sampler_free(fresh);
+    llama_sampler_free(source);
+    llama_sampler_free(clone);
+
+    // A clone of a randomly seeded sampler must report the seed of its copied RNG.
+    source = llama_sampler_init_mirostat(n_vocab, LLAMA_DEFAULT_SEED, 5.0f, 0.1f, n_vocab);
+    apply(source, 0);
+    clone = llama_sampler_clone(source);
+    GGML_ASSERT(llama_sampler_get_seed(clone) == llama_sampler_get_seed(source));
+    GGML_ASSERT(apply(clone, 1) == apply(source, 1));
     llama_sampler_free(source);
     llama_sampler_free(clone);
 }
