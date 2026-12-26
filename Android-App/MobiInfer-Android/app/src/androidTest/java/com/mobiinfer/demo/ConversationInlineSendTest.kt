@@ -111,6 +111,51 @@ class ConversationInlineSendTest {
     }
 
     @Test
+    fun welcomeCardAfterModelSwitchRestoresSameChatOnRecreation() =
+        checkWelcomeRecreation(WelcomeAction.KEEP)
+
+    @Test
+    fun explicitClearDoesNotRestoreHiddenHistory() =
+        checkWelcomeRecreation(WelcomeAction.CLEAR)
+
+    @Test
+    fun newDraftDoesNotInheritHiddenHistory() =
+        checkWelcomeRecreation(WelcomeAction.NEW_DRAFT)
+
+    private enum class WelcomeAction { KEEP, CLEAR, NEW_DRAFT }
+
+    private fun checkWelcomeRecreation(action: WelcomeAction) = withChats { scenario ->
+        scenario.moveToState(Lifecycle.State.STARTED)
+        LlamaEngine.markModelSwitched(app)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        scenario.onActivity { activity ->
+            assertTrue(activity.messages().single() is ChatMessage.WelcomeCard)
+            when (action) {
+                WelcomeAction.KEEP -> Unit
+                // Exercise the UI step after a successful engine clear without loading weights.
+                WelcomeAction.CLEAR -> activity.call("clearChatUI", false)
+                WelcomeAction.NEW_DRAFT -> activity.findViewById<Button>(R.id.btn_new_conversation).performClick()
+            }
+        }
+        scenario.recreate()
+        scenario.await("conversation recreation") { !field("isLoadingConversation").getBoolean(it) }
+        scenario.onActivity { activity ->
+            val current = field("currentConversationId").get(activity)
+            if (action == WelcomeAction.KEEP) {
+                assertEquals(a, current)
+                assertEquals(listOf(ChatMessage.UserMessage(1L, "A 1")), activity.messages())
+            } else {
+                assertTrue(current != null && current != a && current != b)
+                assertTrue(activity.messages().single() is ChatMessage.WelcomeCard)
+            }
+            activity.call("openConversation", b, false, false)
+        }
+        scenario.awaitChat(b)
+        drainWrites()
+        assertEquals(setOf(a, b), ConversationStore.list(app).map { it.id }.toSet())
+    }
+
+    @Test
     fun deletingDuringModelLoadCannotRemoveTheNextChatsMessage() = withChats { scenario ->
         // Hold the real refresh join after the UI inserts A's placeholder.
         // Its ID is also the ID of a real, unrelated message in B.

@@ -123,11 +123,11 @@ class MainActivity : AppCompatActivity() {
     private var messageIdCounter = 1L
     private val messages = mutableListOf<ChatMessage>()
 
-    // A blank draft has no messages file. An in-flight history load, however,
-    // temporarily has an empty UI and must keep its original ID.
+    // A blank draft has no messages file. Loading and a lazy model switch can
+    // both hide the current conversation's history without starting a draft.
     private fun restorableConversationId(): String? = currentConversationId?.takeIf {
         ConversationStore.isValidConversationId(it) &&
-            (isLoadingConversation || ConversationStore.hasPersistableContent(messages))
+            (isLoadingConversation || conversationDrawerController.hasPersistableHistory())
     }
 
     private val localeSync = LocaleSyncDelegate { activity ->

@@ -129,6 +129,10 @@ internal class ConversationDrawerAndPersistenceController(
     // Retain the hidden rows for checkpoints without holding their bitmap previews.
     private var hiddenHistory: List<ChatMessage> = emptyList()
 
+    fun hasPersistableHistory(): Boolean =
+        ConversationStore.hasPersistableContent(hiddenHistory) ||
+            ConversationStore.hasPersistableContent(messages)
+
     fun retainHistoryForModelSwitch() {
         if (currentConversationId() == null || isLoadingConversation()) return
         hiddenHistory = hiddenHistory + messages.mapNotNull { message ->
