@@ -100,6 +100,8 @@ ggml_add_backend_library(${TARGET_NAME}
     htp-fusion-internal.h
     htp-fusion.h
     htp-repack.cpp
+    htp-repack-kquant-iq.cpp
+    htp-repack-internal.h
     htp-repack.h
     htp-drv.cpp
     htp-drv.h
