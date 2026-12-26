@@ -536,8 +536,9 @@ private:
     // maps from a sequence id to a stream id
     std::vector<uint32_t> seq_to_stream;
 
-    // pending stream copies that will be applied during the next update
+    // Pending copies must complete before decode or a single-sequence restore.
     stream_copy_info sc_info;
+    void apply_stream_copies();
 
     std::vector<kv_layer> layers;
 

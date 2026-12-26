@@ -41,6 +41,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef __linux__
@@ -675,12 +676,12 @@ static void test_env_var_knobs(llama_model * model) {
 static void test_multistream(llama_model * model, uint32_t n_vocab) {
     printf("[Test 6] Testing non-unified multi-stream KV + seq_cp equivalence...\n");
 
-    auto make_ctx = [&](bool paged) {
+    auto make_ctx = [&](bool paged, uint32_t n_seq = 2) {
         llama_context_params cp = llama_context_default_params();
         cp.n_ctx               = 2048;
         cp.n_batch             = 512;
         cp.n_ubatch            = 256;
-        cp.n_seq_max           = 2;
+        cp.n_seq_max           = n_seq;
         cp.kv_unified          = false;
         cp.n_threads           = 2;
         cp.n_threads_batch     = 2;
@@ -714,6 +715,51 @@ static void test_multistream(llama_model * model, uint32_t n_vocab) {
     GGML_ASSERT(decode_tokens(ctx_ref.get(),   { 29 }, 300, 1) == 0);
     GGML_ASSERT(decode_tokens(ctx_paged.get(), { 29 }, 300, 1) == 0);
     GGML_ASSERT(max_abs_diff(get_last_logits(ctx_ref.get(), n_vocab), get_last_logits(ctx_paged.get(), n_vocab)) < 1e-5f);
+
+    // Compare seq_cp followed immediately by save/restore with a completed copy.
+    // A failed restore may overwrite part of its stream, so check the surviving peer.
+    for (bool paged : { false, true }) {
+        auto run = [&](bool eager, llama_seq_id restore, bool chain, bool truncate) {
+            auto ctx = make_ctx(paged, chain ? 3 : 2);
+            auto * mem = llama_get_memory(ctx.get());
+            auto save = [&](llama_seq_id seq) {
+                std::vector<uint8_t> data(llama_state_seq_get_size(ctx.get(), seq));
+                GGML_ASSERT(!data.empty());
+                GGML_ASSERT(llama_state_seq_get_data(ctx.get(), data.data(), data.size(), seq) == data.size());
+                return data;
+            };
+            GGML_ASSERT(decode_tokens(ctx.get(), { 9, 8, 7, 6 }, 0, 1) == 0);
+            const auto state = save(1);
+            GGML_ASSERT(decode_tokens(ctx.get(), { 1, 2, 3, 4 }, 0, 0) == 0);
+            llama_memory_seq_cp(mem, 0, 1, 0, -1);
+            if (chain) {
+                llama_memory_seq_cp(mem, 1, 2, 0, -1);
+            }
+            if (eager) {
+                GGML_ASSERT(ctx->memory_update(false));
+            }
+            const llama_seq_id peer = chain ? 2 : 1;
+            const auto copied = save(peer);
+            const size_t size = truncate ? state.size() - 1 : state.size();
+            const size_t loaded = llama_state_seq_set_data(ctx.get(), state.data(), size, restore);
+            GGML_ASSERT(loaded == (truncate ? 0 : state.size()));
+            GGML_ASSERT(decode_tokens(ctx.get(), { 5 }, 4, peer) == 0);
+            if (chain) {
+                GGML_ASSERT(save(restore) == state);
+            }
+            return std::make_pair(copied, get_last_logits(ctx.get(), n_vocab));
+        };
+        auto check = [&](llama_seq_id restore, bool chain, bool truncate) {
+            const auto eager  = run(true,  restore, chain, truncate);
+            const auto queued = run(false, restore, chain, truncate);
+            GGML_ASSERT(queued.first  == eager.first);
+            GGML_ASSERT(queued.second == eager.second);
+        };
+        check(1, false, false); // restore destination
+        check(0, false, false); // restore source
+        check(1, true,  false); // restore middle of 0 -> 1 -> 2
+        check(0, false, true);  // incomplete restore of source
+    }
 
     printf("  PASS: non-unified multi-stream + seq_cp exact match!\n");
 }
