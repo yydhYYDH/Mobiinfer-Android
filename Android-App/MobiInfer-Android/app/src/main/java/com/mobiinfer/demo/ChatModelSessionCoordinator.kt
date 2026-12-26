@@ -411,6 +411,7 @@ internal class ChatModelSessionCoordinator(
         modelId: String? = null,
         loadWeights: suspend (String, String?) -> Unit = { path, mmproj -> engineProvider().loadModel(path, mmproj) },
         preparePrompt: suspend () -> Unit = ::applyChatSystemPrompt,
+        replayHistory: suspend (List<ChatHistoryTurn>) -> Unit = ::restoreHistoryTurns,
     ): Job? {
         val appCtx = activity.applicationContext
         val pendingText = pendingPrompt
@@ -476,6 +477,7 @@ internal class ChatModelSessionCoordinator(
                 sourceId == currentConversationId() && !activity.isDestroyed && !activity.isFinishing
             var placeholderId = -1L
             var imageMessageId: Long? = null
+            var textMessageId: Long? = null
             try {
                 val preparedImage = pendingImage?.let {
                     MediaAttachmentHelper.prepareImage(activity, it.uri, it.prompt)
@@ -494,9 +496,11 @@ internal class ChatModelSessionCoordinator(
                             )
                         }
                         pendingText != null -> {
+                            val id = nextMessageId()
+                            textMessageId = id
                             messages.add(
                                 ChatMessage.UserMessage(
-                                    id = nextMessageId(),
+                                    id = id,
                                     text = pendingText,
                                     documentName = effectivePendingDoc?.fileName,
                                     documentMeta = effectivePendingDoc?.let { documentAttachmentCoordinator.formatDocumentMeta(it) },
@@ -536,7 +540,7 @@ internal class ChatModelSessionCoordinator(
                 preparePrompt()
 
                 coroutineContext.ensureActive()
-                sourceId?.let { restoreConversationHistory(it) }
+                sourceId?.let { restoreConversationHistory(it, imageMessageId ?: textMessageId, replayHistory) }
 
                 withContext(Dispatchers.Main) {
                     if (!ownsSend()) return@withContext
@@ -625,27 +629,38 @@ internal class ChatModelSessionCoordinator(
         currentConversationId()?.let { restoreConversationHistory(it) }
     }
 
-    suspend fun restoreConversationHistory(id: String) {
-        val engine = engineProvider()
-        if (!engine.isReady) {
-            CriticalLog.log("chat", "history replay skipped: engine not ready")
-            return
-        }
+    suspend fun restoreConversationHistory(
+        id: String,
+        pendingUserId: Long? = null,
+        replayHistory: suspend (List<ChatHistoryTurn>) -> Unit = ::restoreHistoryTurns,
+    ) {
         try {
-            val turns = ConversationStore.toHistoryTurns(
-                withContext(ConversationStore.ioDispatcher) {
-                    ConversationStore.load(activity.applicationContext, id)
+            val turns = withContext(ConversationStore.ioDispatcher) {
+                val saved = ConversationStore.load(activity.applicationContext, id)
+                // onStop may have saved this user turn during loading. It will be
+                // sent separately, even when its text matches an earlier prompt.
+                if (pendingUserId != null) {
+                    saved.removeAll { it is ChatMessage.UserMessage && it.id == pendingUserId }
                 }
-            )
-            if (turns.isEmpty()) return
-            engine.restoreConversation(turns)
-            CriticalLog.log("chat", "history replayed: ${turns.size} turns")
+                ConversationStore.toHistoryTurns(saved)
+            }
+            if (turns.isNotEmpty()) replayHistory(turns)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to replay conversation history", e)
             CriticalLog.log("chat", "history replay failed: ${e.javaClass.simpleName}: ${e.message}")
         }
+    }
+
+    private suspend fun restoreHistoryTurns(turns: List<ChatHistoryTurn>) {
+        val engine = engineProvider()
+        if (!engine.isReady) {
+            CriticalLog.log("chat", "history replay skipped: engine not ready")
+            return
+        }
+        engine.restoreConversation(turns)
+        CriticalLog.log("chat", "history replayed: ${turns.size} turns")
     }
 
     fun prepareChatAfterSettingsLoad(): Boolean {
