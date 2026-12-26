@@ -88,6 +88,11 @@ ggml_add_backend_library(${TARGET_NAME}
     htp-opnode.cpp
     htp-opnode.h
     htp-fusion.cpp
+    htp-fusion-moe.cpp
+    htp-fusion-attn.cpp
+    htp-fusion-qsa.cpp
+    htp-fusion-gdn.cpp
+    htp-fusion-internal.h
     htp-fusion.h
     htp-repack.cpp
     htp-repack.h

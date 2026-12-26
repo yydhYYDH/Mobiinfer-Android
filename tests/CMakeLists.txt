@@ -1129,6 +1129,10 @@ endif()
 add_executable(test-gdn-ring-fp16snap
     test-gdn-ring-fp16snap.cpp
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-fusion.cpp
+    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-fusion-moe.cpp
+    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-fusion-attn.cpp
+    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-fusion-qsa.cpp
+    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-fusion-gdn.cpp
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-kparams.cpp
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-kparams-mm.cpp
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-hexagon/htp-kparams-attn.cpp
