@@ -80,6 +80,10 @@ ggml_add_backend_library(${TARGET_NAME}
     ggml-hexagon-elastic.h
     htp-common.h
     htp-kparams.cpp
+    htp-kparams-mm.cpp
+    htp-kparams-attn.cpp
+    htp-kparams-conv.cpp
+    htp-kparams-internal.h
     htp-kparams.h
     htp-opnode.cpp
     htp-opnode.h
