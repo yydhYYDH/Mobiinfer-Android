@@ -286,6 +286,44 @@ llama_context_ptr make_ctx(llama_model * model, bool paged_kv = false, uint32_t 
     return ctx;
 }
 
+void test_ple_and_sampling_outputs() {
+    auto model = make_synthetic_qwen4_model(/*n_layer=*/ 8, /*n_ctx_train=*/ 512, /*seed=*/ 20261216, /*with_ple=*/ true);
+    llama_token tokens[] = { 1, 7 };
+
+    // Independent PLE rows are valid even though a shared token is not.
+    auto multi = make_ctx(model.get(), /*paged_kv=*/ false, /*n_seq_max=*/ 2);
+    llama_seq_id ids[] = { 0, 1 };
+    int32_t counts[] = { 1, 1 };
+    llama_seq_id * rows[] = { &ids[0], &ids[1] };
+    int8_t outputs[] = { 1, 1 };
+    llama_batch independent = { 2, tokens, nullptr, nullptr, counts, rows, outputs };
+    REQUIRE(llama_decode(multi.get(), independent) == 0, "independent PLE rows decode together");
+    for (int i = 0; i < 2; ++i) {
+        auto single = make_ctx(model.get());
+        const auto expected = decode_and_get_logits(single.get(), { tokens[i] }, 0);
+        const float * row = llama_get_logits_ith(multi.get(), i);
+        REQUIRE(row != nullptr, "independent PLE row returned");
+        CHECK(max_abs_diff(expected, std::vector<float>(row, row + kSynthVocabSize)) < 1e-5f,
+              "independent PLE logits agree with separate decodes");
+    }
+
+    auto reference = make_ctx(model.get());
+    const auto expected = argmax_tok(decode_and_get_logits(reference.get(), { tokens[0], tokens[1] }, 0));
+    llama_sampler_ptr chain(llama_sampler_chain_init(llama_sampler_chain_default_params()));
+    llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
+    auto ctx = make_ctx(model.get());
+    REQUIRE(llama_set_sampler(ctx.get(), 0, chain.get()), "enable backend sampling");
+    llama_set_embeddings(ctx.get(), true);
+    llama_batch batch = { 2, tokens, nullptr, nullptr, nullptr, nullptr, outputs };
+    CHECK(llama_decode(ctx.get(), batch) == -1, "reject two explicit sampling outputs for one sequence");
+    outputs[0] = 0;
+    REQUIRE(llama_decode(ctx.get(), batch) == 0, "one sampling output with embeddings enabled");
+    CHECK(llama_get_embeddings_ith(ctx.get(), 0) && llama_get_embeddings_ith(ctx.get(), 1),
+          "both tokens produce embeddings");
+    CHECK(llama_get_sampled_token_ith(ctx.get(), -1) == expected, "greedy sample agrees with last-token logits");
+    REQUIRE(llama_set_sampler(ctx.get(), 0, nullptr), "disable backend sampling");
+}
+
 void test_runtime_boundaries() {
     auto model = make_synthetic_qwen4_model(/*n_layer=*/ 8, /*n_ctx_train=*/ 512, /*seed=*/ 20261216, /*with_ple=*/ true);
     auto ctx = make_ctx(model.get(), /*paged_kv=*/ true);
@@ -593,6 +631,7 @@ void test_deferred_commit_exact_parity() {
 
 int main() {
     ggml_backend_load_all();
+    test_ple_and_sampling_outputs();
     test_runtime_boundaries();
     test_deferred_commit_exact_parity();
     std::printf("test-gdn-deferred-commit: %d passed, %d failed\n", g_pass, g_fail);

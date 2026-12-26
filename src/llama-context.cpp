@@ -3660,7 +3660,8 @@ int llama_context::decode_prepare_input(const llama_batch & batch_inp, const dec
         std::vector<int32_t> seq_output_count(n_seq_max, 0);
 
         for (int32_t i = 0; i < batch.n_tokens; ++i) {
-            if (batch.logits[i] == 0) {
+            // Embeddings expand the allocator's output mask, not the caller's sampling requests.
+            if (batch_inp.logits[i] == 0) {
                 continue;
             }
 
