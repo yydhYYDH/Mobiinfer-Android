@@ -111,6 +111,55 @@ class ConversationInlineSendTest {
     }
 
     @Test
+    fun retryAfterFailedLoadDoesNotReplayTheFailedQuestion() = withChats { scenario ->
+        // The user deliberately repeats an earlier question. Only the original
+        // belongs to the model's history when the next attempt starts.
+        val prompt = "A 1"
+        val entered = CompletableDeferred<Unit>()
+        val fail = CompletableDeferred<Unit>()
+        var first: Job? = null
+        try {
+            scenario.onActivity { activity ->
+                activity.modelSessionCoordinator.pendingPrompt = prompt
+                first = activity.modelSessionCoordinator.loadModelThenSend(
+                    loadWeights = { _, _ ->
+                        entered.complete(Unit)
+                        fail.await()
+                        error("Simulated load failure")
+                    },
+                    preparePrompt = {},
+                )
+            }
+            runBlocking { withTimeout(10_000) { entered.await() } }
+            scenario.moveToState(Lifecycle.State.CREATED)
+            drainWrites()
+            scenario.moveToState(Lifecycle.State.RESUMED)
+        } finally {
+            fail.complete(Unit)
+        }
+        runBlocking { withTimeout(10_000) { requireNotNull(first).join() } }
+        scenario.onActivity {
+            assertEquals(prompt, it.findViewById<EditText>(R.id.et_input).text.toString())
+        }
+        val replay = CompletableDeferred<List<ChatHistoryTurn>>()
+        scenario.onActivity { activity ->
+            activity.modelSessionCoordinator.pendingPrompt = prompt
+            activity.modelSessionCoordinator.loadModelThenSend(
+                loadWeights = { _, _ -> },
+                preparePrompt = {},
+                replayHistory = { turns ->
+                    replay.complete(turns)
+                    awaitCancellation()
+                },
+            )
+        }
+        val turns = runBlocking { withTimeout(10_000) { replay.await() } }
+        scenario.onActivity { it.call("openConversation", b, false, false) }
+        scenario.awaitChat(b)
+        assertEquals(listOf(prompt), turns.map { it.text })
+    }
+
+    @Test
     fun welcomeCardAfterModelSwitchRestoresSameChatOnRecreation() =
         checkWelcomeRecreation(WelcomeAction.KEEP)
 

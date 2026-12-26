@@ -502,6 +502,9 @@ internal class ChatModelSessionCoordinator(
                                 ChatMessage.UserMessage(
                                     id = id,
                                     text = pendingText,
+                                    // A checkpoint taken while loading must stay out of replay
+                                    // even if the load fails and a retry gets a different ID.
+                                    excludeFromHistory = true,
                                     documentName = effectivePendingDoc?.fileName,
                                     documentMeta = effectivePendingDoc?.let { documentAttachmentCoordinator.formatDocumentMeta(it) },
                                     promptText = pendingPromptOverride,
@@ -581,6 +584,10 @@ internal class ChatModelSessionCoordinator(
                             chatMediaCoordinatorProvider().handleSelectedVideo(pendingVideo)
                         }
                     } else if (pendingText != null) {
+                        // sendPrompt checkpoints the accepted turn synchronously on the UI thread.
+                        val index = messages.indexOfFirst { it.id == textMessageId }
+                        val user = messages.getOrNull(index) as? ChatMessage.UserMessage
+                        if (user != null) messages[index] = user.copy(excludeFromHistory = false)
                         onEnableInput(true)
                         onSendPrompt(
                             pendingText,
@@ -605,6 +612,7 @@ internal class ChatModelSessionCoordinator(
                     chatAdapter.clearActiveAiMessage()
                     if (placeholderId >= 0) onRemoveMessage(placeholderId)
                     imageMessageId?.let { onRemoveMessage(it) }
+                    textMessageId?.let { onRemoveMessage(it) }
                     runCatchingNonCancellation { engine.resetToInitialized() }
                     setModelReady(false)
                     restorePendingDraft(clearImageRequest = false)
