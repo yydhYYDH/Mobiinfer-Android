@@ -410,6 +410,11 @@ private:
     std::vector<uint8_t>      temp_buffer;
 };
 
+// ggml_type_size is the byte size of a whole block for quantized KV.
+static int64_t device_view_elements(const ggml_tensor * tensor, size_t bytes) {
+    return (int64_t) (bytes / ggml_type_size(tensor->type)) * ggml_blck_size(tensor->type);
+}
+
 class llama_io_write_device : public llama_io_write_i {
 public:
     llama_io_write_device(uint8_t * p, size_t len, llama_memory_buffers & mbufs) : ptr(p), buf_size(len), mbufs(mbufs)  {
@@ -441,7 +446,7 @@ public:
         for (const auto & winfo : winfos) {
             auto * buft = ggml_backend_buffer_get_type(winfo.tensor->buffer);
 
-            const int64_t n = winfo.size/ggml_element_size(winfo.tensor);
+            const int64_t n = device_view_elements(winfo.tensor, winfo.size);
 
             auto & mbuf = mbufs_new[buft];
 
@@ -488,7 +493,12 @@ public:
             }
 
             if (need_alloc) {
-                if (!mbuf_cur.buf || mbuf_cur.total_size != mbuf.total_size) {
+                // Splitting the same payload into more runs can require more alignment padding.
+                // A multi-buffer cannot be reused by a single linear allocator.
+                if (!mbuf_cur.buf || mbuf_cur.total_size != mbuf.total_size ||
+                    mbuf_cur.cpy.empty() || mbuf_cur.cpy.front()->buffer != mbuf_cur.buf.get() ||
+                    ggml_backend_buft_get_alloc_size_n(buft, mbuf.cpy.data(), mbuf.n_tensors) >
+                        ggml_backend_buffer_get_size(mbuf_cur.buf.get())) {
                     mbuf_cur = std::move(mbuf);
 
                     mbuf_cur.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(mbuf_cur.ctx.get(), buft));
@@ -556,57 +566,8 @@ private:
 
 class llama_io_read_device : public llama_io_read_i {
 public:
-    llama_io_read_device(const uint8_t * p, size_t len, const llama_memory_buffers & mbufs) : ptr(p), buf_size(len), mbufs(mbufs) {
-    }
-
-    ~llama_io_read_device() {
-        llama_memory_buffers mbufs_new;
-
-        for (const auto & rinfo : rinfos) {
-            auto * buft = ggml_backend_buffer_get_type(rinfo.tensor->buffer);
-
-            mbufs_new[buft].n_tensors++;
-            mbufs_new[buft].total_size += rinfo.size;
-        }
-
-        for (auto & [buft, mbuf] : mbufs_new) {
-            ggml_init_params params = {
-                /*.mem_size   =*/ mbuf.n_tensors*ggml_tensor_overhead(),
-                /*.mem_buffer =*/ NULL,
-                /*.no_alloc   =*/ true,
-            };
-
-            mbuf.ctx.reset(ggml_init(params));
-
-            mbuf.org.reserve(mbuf.n_tensors);
-        }
-
-        for (const auto & rinfo : rinfos) {
-            auto * buft = ggml_backend_buffer_get_type(rinfo.tensor->buffer);
-
-            const int64_t n = rinfo.size/ggml_element_size(rinfo.tensor);
-
-            auto & mbuf = mbufs_new[buft];
-
-            mbuf.org.push_back(ggml_view_1d(mbuf.ctx.get(), rinfo.tensor, n, rinfo.offset));
-
-            ggml_backend_view_init(mbuf.org.back());
-        }
-
-        for (auto & [buft, mbuf] : mbufs_new) {
-            const auto it = mbufs.find(buft);
-            if (it == mbufs.end() || !it->second.buf || it->second.n_tensors != mbuf.n_tensors || it->second.total_size != mbuf.total_size) {
-                LLAMA_LOG_ERROR("%s: memory buffer mismatch\n", __func__);
-                return;
-            }
-            const auto & mbuf_cur = it->second;
-
-            for (size_t i = 0; i < mbuf_cur.org.size(); ++i) {
-                ggml_backend_tensor_copy(mbuf_cur.cpy[i], mbuf.org[i]);
-            }
-        }
-
-        GGML_ASSERT(buf_size == 0);
+    llama_io_read_device(const uint8_t * p, size_t len, const llama_memory_buffers & mbufs) :
+        ptr(p), buf_size(len), mbufs(mbufs) {
     }
 
     void read(void * dst, size_t size) override {
@@ -620,11 +581,59 @@ public:
     }
 
     void read_tensor(ggml_tensor * tensor, size_t offset, size_t size) override {
-        // save for later during destruction
-        rinfos.push_back({tensor, ptr, size, offset});
+        // Physical KV runs can be split or merged during restore. Consume each
+        // buffer's saved slices in order, independent of destination boundaries.
+        const auto buft = ggml_backend_buffer_get_type(tensor->buffer);
+        const auto it = mbufs.find(buft);
+        if (it == mbufs.end() || !it->second.buf) {
+            throw std::runtime_error("missing device state buffer");
+        }
+        const auto & saved = it->second.cpy;
+        auto & pos = positions[buft];
+        while (size > 0) {
+            if (pos.index >= saved.size()) {
+                throw std::runtime_error("unexpectedly reached end of device state");
+            }
+            auto * src = saved[pos.index];
+            const size_t src_bytes = ggml_nbytes(src);
+            const size_t chunk = std::min(size, src_bytes - pos.offset);
+            if (src->type != tensor->type || chunk == 0 || chunk % ggml_type_size(src->type) != 0) {
+                throw std::runtime_error("incompatible device state slice");
+            }
+            const int64_t n = device_view_elements(src, chunk);
+            // ggml_backend_tensor_copy is synchronous. Only two view descriptors
+            // are needed even for a fragmented or transposed cache.
+            if (!views) {
+                views.reset(ggml_init({ 2*ggml_tensor_overhead(), nullptr, true }));
+            }
+            ggml_reset(views.get());
+            auto * dst = ggml_view_1d(views.get(), tensor, n, offset);
+            if (ggml_backend_view_init(dst) != GGML_STATUS_SUCCESS) {
+                throw std::runtime_error("failed to initialize device state destination");
+            }
+            if (chunk < src_bytes) {
+                src = ggml_view_1d(views.get(), src, n, pos.offset);
+                if (ggml_backend_view_init(src) != GGML_STATUS_SUCCESS) {
+                    throw std::runtime_error("failed to initialize device state source");
+                }
+            }
+            ggml_backend_tensor_copy(src, dst);
+            pos.offset += chunk;
+            if (pos.offset == src_bytes) {
+                ++pos.index;
+                pos.offset = 0;
+            }
+            offset += chunk;
+            size -= chunk;
+        }
     }
 
     size_t n_bytes() override {
+        for (const auto & [buft, pos] : positions) {
+            if (pos.index != mbufs.at(buft).cpy.size() || pos.offset != 0) {
+                throw std::runtime_error("incomplete device state restore");
+            }
+        }
         return size_read;
     }
 
@@ -633,14 +642,12 @@ private:
     size_t buf_size = 0;
     size_t size_read = 0;
 
-    struct read_info {
-        ggml_tensor * tensor;
-        const uint8_t * ptr;
-        size_t size;
-        size_t offset;
+    struct cursor {
+        size_t index = 0;
+        size_t offset = 0;
     };
-    std::vector<read_info> rinfos;
-
+    std::map<ggml_backend_buffer_type_t, cursor> positions;
+    ggml_context_ptr views;
     const llama_memory_buffers & mbufs;
 };
 
