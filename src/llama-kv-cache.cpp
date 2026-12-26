@@ -862,41 +862,45 @@ llama_memory_context_ptr llama_kv_cache::init_update(llama_context * lctx, bool 
     return std::make_unique<llama_kv_cache_context>(this, lctx, do_shift, !sc_info.empty());
 }
 
+// Callers synchronize pending backend writes before copying.
+void llama_kv_cache::apply_stream_copies() {
+    assert(n_stream > 1 && "stream copy should never happen with a single stream");
+
+    const size_t n_copy = sc_info.ssrc.size();
+
+    for (size_t i = 0; i < n_copy; ++i) {
+        const auto ssrc = sc_info.ssrc[i];
+        const auto sdst = sc_info.sdst[i];
+
+        assert(ssrc < n_stream);
+        assert(sdst < n_stream);
+
+        LLAMA_LOG_DEBUG("%s: copying KV buffer: stream %d to stream %d\n", __func__, ssrc, sdst);
+
+        assert(ssrc != sdst);
+
+        for (uint32_t il = 0; il < layers.size(); ++il) {
+            const auto & layer = layers[il];
+
+            ggml_backend_tensor_copy(layer.k_stream[ssrc], layer.k_stream[sdst]);
+
+            if (layer.v_stream[ssrc]) {
+                ggml_backend_tensor_copy(layer.v_stream[ssrc], layer.v_stream[sdst]);
+            }
+        }
+    }
+
+    // A later shift failure must not replay an already completed chain of copies.
+    sc_info.ssrc.clear();
+    sc_info.sdst.clear();
+}
+
 bool llama_kv_cache::update(llama_context * lctx, bool do_shift) {
     auto * sched = lctx->get_sched();
 
     if (!sc_info.empty()) {
-        assert(n_stream > 1 && "stream copy should never happen with a single stream");
-
         lctx->sync_backends_no_perf();
-
-        const size_t n_copy = sc_info.ssrc.size();
-
-        for (size_t i = 0; i < n_copy; ++i) {
-            const auto ssrc = sc_info.ssrc[i];
-            const auto sdst = sc_info.sdst[i];
-
-            assert(ssrc < n_stream);
-            assert(sdst < n_stream);
-
-            LLAMA_LOG_DEBUG("%s: copying KV buffer: stream %d to stream %d\n", __func__, ssrc, sdst);
-
-            assert(ssrc != sdst);
-
-            for (uint32_t il = 0; il < layers.size(); ++il) {
-                const auto & layer = layers[il];
-
-                ggml_backend_tensor_copy(layer.k_stream[ssrc], layer.k_stream[sdst]);
-
-                if (layer.v_stream[ssrc]) {
-                    ggml_backend_tensor_copy(layer.v_stream[ssrc], layer.v_stream[sdst]);
-                }
-            }
-        }
-
-        // A later shift failure must not replay an already completed chain of copies.
-        sc_info.ssrc.clear();
-        sc_info.sdst.clear();
+        apply_stream_copies();
     }
 
     if (do_shift) {
